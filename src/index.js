@@ -131,6 +131,10 @@ import isStrongPassword from './lib/isStrongPassword';
 
 import isVAT from './lib/isVAT';
 
+import createValidationScheduler from './lib/createValidationScheduler';
+import createValidationField from './lib/createValidationField';
+import validateFields from './lib/validateFields';
+
 const version = '13.15.35';
 
 const validator = {
@@ -246,6 +250,9 @@ const validator = {
   isLicensePlate,
   isVAT,
   ibanLocales,
+  createValidationScheduler,
+  createValidationField,
+  validateFields,
 };
 
 export default validator;

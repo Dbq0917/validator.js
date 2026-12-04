@@ -78,6 +78,130 @@ CDN
 <script src="https://unpkg.com/validator@latest/validator.min.js"></script>
 ```
 
+## Field validation orchestration
+
+The string validators in this library are stateless. For forms that also need
+async checks, shared in-flight work, cached conclusions, cancellation, and
+bounded concurrency, use `createValidationScheduler` with one or more
+`createValidationField` instances.
+
+```javascript
+import validator from 'validator';
+
+const scheduler = validator.createValidationScheduler({
+  concurrency: 3,
+  budget: 20,
+  retries: 1,
+});
+
+function checkEmailAvailable(email, { signal }) {
+  return fetch(`/api/email-available?email=${encodeURIComponent(email)}`, { signal })
+    .then((response) => {
+      if (response.status === 429 || response.status >= 500) {
+        const error = new Error('Temporary lookup failure');
+        error.retryable = true;
+        throw error;
+      }
+      if (!response.ok) {
+        const error = new Error('Email lookup failed');
+        error.retryable = false;
+        throw error;
+      }
+      return response.json();
+    })
+    .then(payload => ({ valid: payload.available }));
+}
+
+function createEmailField(onResult) {
+  return validator.createValidationField({
+    name: 'email',
+    scheduler,
+    rules: [
+      { name: 'format', validate: validator.isEmail },
+      { name: 'available', validate: checkEmailAvailable },
+    ],
+    onResult,
+  });
+}
+
+const registrationEmail = createEmailField(state => render('registration', state));
+const profileEmail = createEmailField(state => render('profile', state));
+
+registrationEmail.setValue('person@example.com');
+profileEmail.setValue('person@example.com');
+
+Promise.all([
+  registrationEmail.validate(),
+  profileEmail.validate(),
+]).then(([registrationState, profileState]) => {
+  console.log(registrationState.status, profileState.status);
+});
+```
+
+Fields with the same `name`, the same rule names, and the same value share an
+in-flight validation and its cached result through the scheduler. Field state is
+kept separately, so a late result can never replace the state for a newer value.
+Changing a value back can reuse the conclusion cached by that value.
+
+### Scheduler
+
+`validator.createValidationScheduler([options])` returns an object with:
+
+- `schedule(key, task [, options])`: queue work and return `{ key, promise, cancel }`.
+  The `task` receives `{ key, attempt, signal }`. Duplicate calls with the same
+  `key` share one execution; completed results are cached by key unless
+  `options.cache` is `false`.
+- `cancel(key)`, `cancelAll()`, `clearCache([key])`, `getCached(key)`, `stats()`,
+  and `destroy()`.
+
+Options:
+
+- `concurrency`: maximum number of tasks running at once. Defaults to `4`.
+- `budget`: maximum number of unique tasks queued, running, or waiting to retry.
+  Duplicate calls do not consume budget. Defaults to `Infinity`.
+- `retries`: retry attempts after a transient failure. Defaults to `1`.
+- `retryDelay`: milliseconds to wait before a retry, or a function receiving
+  `(attempt, error)`. Defaults to `0`.
+- `isRetryable`: function that decides whether an error is transient. By default,
+  errors marked `retryable`, `transient`, or `temporary`, network failures,
+  HTTP 408/425/429, and HTTP 5xx errors are retried. An explicit `false` on one
+  of those flags, or a non-transient HTTP 4xx error, is not retried.
+- `cache`: enable or disable completed-result caching. Defaults to `true`.
+- `cacheSize`: maximum number of cached results. Defaults to `Infinity`.
+
+The `signal` is an `AbortSignal` when the runtime provides `AbortController`,
+otherwise it is a compatible abort signal. Cancellation is cooperative: a task
+should stop work and reject when the signal aborts. A cancelled task releases its
+concurrency slot immediately.
+
+### Fields
+
+`validator.createValidationField([options])` accepts:
+
+- `name`: field name. Use the same name across renders to share scheduler work.
+- `key`: optional cache namespace when several fields intentionally use the same
+  display name.
+- `scheduler`: a scheduler from `createValidationScheduler`. A private scheduler
+  is created when omitted.
+- `rules`: an array of functions or objects with `name`, `validate`, and optional
+  `key` and `cache` properties. A rule receives `(value, { field, signal, attempt })`
+  and may return a boolean, a result object such as
+  `{ valid, message, details }`, or a promise of either. Rules run in order and
+  stop after the first failure unless `shortCircuit` is `false`.
+- `value`: initial value.
+- `onResult`: shorthand for `subscribe`.
+- `cache` and `cacheSize`: control the field-level conclusion cache.
+
+A field exposes `setValue`, `validate([value])`, `cancel()`, `getState()`,
+`getCachedResult(value)`, `clearCache()`, `subscribe(listener)`, and `destroy()`.
+`validate()` resolves with a state object whose `status` is `pending`, `valid`,
+`invalid`, `error`, `cancelled`, or `stale`. Subscribers receive the states for
+the current value only.
+
+For a batch submission, `validator.validateFields(fields)` starts every field
+without waiting for the others and resolves once each field has produced its own
+result.
+
 ## Validators
 
 Here is a list of the validators currently available.
